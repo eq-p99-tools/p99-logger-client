@@ -195,8 +195,9 @@ Single-attempt modes exit on these failures. Ordinary output errors still
 terminate the process.
 
 Keep the configuration, custom inventory, chat output, health file, health
-temporary file (`health.json.tmp` for the example), and stream spool on
-distinct paths. The collector checks for aliases before opening outputs.
+temporary file (`health.json.tmp` for the example), sysinfo stamp, and stream
+spool on distinct paths. The collector checks for aliases before opening
+outputs.
 
 ## Optional log stream
 
@@ -323,6 +324,11 @@ to test the pinned revision. To build the container, run
 ```sh
 docker build -t p99-logger-client .
 ```
+
+On Project 1999 the collector also sends the official client's weekly
+system-info report. The SDK hardcodes that record as Windows XP Service Pack 2.
+The collector does not measure the container. The send time is kept in a
+`sysinfo` file beside the health file on the writable data volume.
 
 The Docker build checks formatting, runs Rust tests and Clippy, and creates a
 stripped static binary in a `scratch` image.

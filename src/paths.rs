@@ -11,12 +11,14 @@ pub(super) fn health_temp(path: &Path) -> PathBuf {
 /// Check every pair before opening outputs or repairing the stream spool.
 pub(super) fn validate(config: &Config, config_path: &Path) -> Result<()> {
     let temp = config.health.as_deref().map(health_temp);
+    let sysinfo = config.sysinfo_stamp();
     let paths = [
         ("config", Some(config_path)),
         ("assets", config.assets.as_deref()),
         ("output", config.output.as_deref()),
         ("health", config.health.as_deref()),
         ("health temporary file", temp.as_deref()),
+        ("sysinfo stamp", sysinfo.as_deref()),
         (
             "stream.spool",
             config.stream.as_ref().map(|s| s.spool.as_path()),
