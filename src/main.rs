@@ -1,3 +1,6 @@
+mod args;
+mod paths;
+mod pause;
 mod retry;
 mod stream;
 
@@ -7,7 +10,7 @@ use eq_network::{
     chat,
     client::{
         CancellationToken, Client, ClientConfig, ClientEvent, ClientIdentity, ConnectionState,
-        Record, RunOptions, ServerProtocol, SessionStatus,
+        Record, ServerProtocol, SessionStatus,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -303,6 +306,8 @@ impl ChatLog {
 #[serde(deny_unknown_fields)]
 struct HealthStatus {
     state: ConnectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused: Option<pause::Reason>,
     timestamp: i64,
     messages: u64,
     packets: u64,
@@ -310,17 +315,16 @@ struct HealthStatus {
 }
 
 /// Atomically replace the CLI health file from a library status event.
-fn health(path: &Path, status: &SessionStatus) -> Result<()> {
+fn health(path: &Path, status: &SessionStatus, paused: Option<pause::Reason>) -> Result<()> {
     let value = HealthStatus {
         state: status.state,
+        paused,
         timestamp: status.timestamp,
         messages: status.messages,
         packets: status.packets,
         last_received_seconds: status.last_received_seconds,
     };
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
+    let temporary = paths::health_temp(path);
     fs::write(&temporary, serde_json::to_vec(&value)?)?;
     fs::rename(temporary, path)?;
     Ok(())
@@ -345,6 +349,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("health") => {
+            ensure!(args.len() == 3, "usage: health STATUS_JSON");
             let path = args.get(2).context("usage: health STATUS_JSON")?;
             let status: HealthStatus = serde_json::from_slice(&fs::read(path)?)?;
             let age = chrono::Utc::now().timestamp() - status.timestamp;
@@ -415,10 +420,16 @@ fn main() -> Result<()> {
     }
     ensure!(
         args.len() >= 2,
-        "usage: p99-logger-client CONFIG [--world-only]"
+        "usage: p99-logger-client CONFIG [--world-only | --duration SECONDS]"
     );
+    let options = args::run_options(&args[2..])?;
     let config: Config = serde_json::from_slice(&fs::read(&args[1])?)?;
+    paths::validate(&config, Path::new(&args[1]))?;
     ensure!(!config.server.is_empty(), "server name is required");
+    ensure!(
+        options.world_only || !config.character.is_empty(),
+        "character name is required"
+    );
     let identity = ClientIdentity::new(
         fs::read_to_string("/etc/hostname")
             .context("read container hostname")?
@@ -433,21 +444,6 @@ fn main() -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
-    let zone_duration = args
-        .windows(2)
-        .find(|args| args[0] == "--duration")
-        .map(|args| args[1].parse::<u64>())
-        .transpose()?
-        .filter(|seconds| *seconds > 0)
-        .map(Duration::from_secs);
-    let world_only = args.iter().any(|arg| arg == "--world-only");
-    ensure!(
-        world_only || !config.character.is_empty(),
-        "character name is required"
-    );
-    let mut options = RunOptions::default();
-    options.world_only = world_only;
-    options.zone_duration = zone_duration;
     let stream_server = match &config.stream {
         Some(stream_config) => {
             stream::validate(
@@ -456,10 +452,6 @@ fn main() -> Result<()> {
                 stream_config.token.as_str(),
                 &stream_config.spool,
             )?;
-            for path in config.output.iter().chain(config.health.iter()) {
-                stream::require_distinct(&stream_config.spool, path)?;
-            }
-            stream::require_distinct(&stream_config.spool, Path::new(&args[1]))?;
             let file_name = config
                 .output
                 .as_ref()
@@ -481,9 +473,10 @@ fn main() -> Result<()> {
         &config,
         stream_server.as_ref().map(|(hub, _)| Arc::clone(hub)),
     )?;
+    let cancel = CancellationToken::from(stop);
     let run_result = retry::run(
         &client,
-        &CancellationToken::from(stop),
+        &cancel,
         options,
         Duration::from_secs(config.reconnect_seconds),
         |event| match event {
@@ -491,7 +484,7 @@ fn main() -> Result<()> {
             ClientEvent::Progress(_) => Ok(()),
             ClientEvent::Status(status) => {
                 if let Some(path) = &config.health {
-                    health(path, &status)?;
+                    health(path, &status, None)?;
                 }
                 Ok(())
             }
@@ -505,5 +498,8 @@ fn main() -> Result<()> {
     if let Some((_, handle)) = stream_server {
         handle.shutdown();
     }
-    run_result
+    if let Some(reason) = run_result? {
+        pause::until_restart(reason, config.health.as_deref(), &cancel);
+    }
+    Ok(())
 }

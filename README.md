@@ -173,11 +173,30 @@ the wait doubles up to five minutes. The default schedule is **30, 60, 120,
 stays connected for at least the initial wait, the next failure starts over at
 that wait. The optional stream stays open during retries.
 
-SIGINT and SIGTERM interrupt a retry wait. `--world-only` and a positive
-`--duration` run once. A confirmed credential rejection, player admission
-error, or failure writing records or health data ends the process. Compose's
-`unless-stopped` policy can restart it, so stop the collector before correcting
-bad credentials.
+SIGINT and SIGTERM interrupt a retry wait. For a single attempt use
+`CONFIG --world-only` or `CONFIG --duration SECONDS` with a positive integer.
+Unknown, repeated, incomplete or conflicting options fail before login.
+
+### Pausing until restart
+
+The continuous collector allows initial zone entry. If its own character
+dies or starts a zone transfer, it disconnects and closes the optional
+stream. It never opens the destination zone. The SDK may already have sent
+the initial transfer response when it reports the transfer. Deaths of other
+players and NPCs do not interrupt collection.
+
+The process stays idle so Docker's restart policy cannot log back in.
+The health check fails and the health file records `state` as `stopped`
+with a `paused` reason of `death` or `zoning`. A confirmed login rejection
+(`login_rejected`) or an admission without enough player data to monitor
+death (`player_unavailable`) also pauses collection. Check the character or
+correct the configuration before running `docker compose restart collector`.
+Single-attempt modes exit on these failures. Ordinary output errors still
+terminate the process.
+
+Keep the configuration, custom inventory, chat output, health file, health
+temporary file (`health.json.tmp` for the example), and stream spool on
+distinct paths. The collector checks for aliases before opening outputs.
 
 ## Optional log stream
 
@@ -207,8 +226,9 @@ then follow live. Save the last processed ID and send it on reconnect. A slow
 consumer is disconnected when its 64-record queue fills and can resume from
 the spool. Idle connections receive a comment heartbeat every 15 seconds.
 There are at most 32 connected clients, including requests awaiting authentication.
-Replay reads a fixed file snapshot outside the chat-writer lock with bounded
-memory, then continues with queued live records.
+Replay reads a fixed file snapshot outside the chat-writer lock, then continues
+with queued live records. Startup validation indexes every 256th row in memory.
+Resuming at the latest ID goes straight to live delivery.
 
 Guild chat is sent as an EQ log line whose clock is the record's UTC receive
 time converted to US Eastern, for example
@@ -312,8 +332,15 @@ provenance/SBOM-enabled images to
 `ghcr.io/eq-p99-tools/p99-logger-client`, tagged by commit. The default branch also
 publishes `latest`.
 
+Each `main` build pulls its commit tag back from the registry, verifies
+the revision and runs an offline smoke test. If the deployment host cannot
+pull from GHCR, download the `p99-logger-client-linux-amd64` artifact within
+seven days, unzip it and run `docker load -i p99-logger-client-<sha>.tar.gz`.
+Use the loaded `sha-<sha>` image tag in your deployment.
+
 The `eq-network` revision in `Cargo.toml` determines the bundled P99 inventory.
-When updating it, regenerate `Cargo.lock` with `cargo check` and commit both files.
+Keep `eq-network-game` on the same revision for typed death and transfer events.
+When updating them, regenerate `Cargo.lock` with `cargo check` and commit both files.
 
 ## License
 

@@ -26,6 +26,8 @@ const HEADER_LIMIT: usize = 8192;
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_CLIENTS: usize = 32;
 const MAX_ROW_BYTES: u64 = 64 * 1024;
+// One byte offset per 256 committed rows (~31 KiB per million records).
+const INDEX_INTERVAL: u64 = 256;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct SpoolEvent {
@@ -41,6 +43,8 @@ struct Inner {
     file_name: String,
     next_seq: u64,
     first_seq: Option<u64>,
+    /// Entry n points just past row n * INDEX_INTERVAL, starting at byte zero.
+    offsets: Vec<u64>,
     subscribers: BTreeMap<u64, SyncSender<String>>,
     next_subscriber: u64,
 }
@@ -125,7 +129,7 @@ impl StreamHub {
             }
         }
         repair_trailing_partial(spool)?;
-        let (next_seq, first_seq) = load_spool(spool)?;
+        let (next_seq, first_seq, offsets) = load_spool(spool)?;
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -138,6 +142,7 @@ impl StreamHub {
                 file_name: file_name.to_owned(),
                 next_seq,
                 first_seq,
+                offsets,
                 subscribers: BTreeMap::new(),
                 next_subscriber: 0,
             }),
@@ -175,6 +180,9 @@ impl StreamHub {
                 .context("rollback partial stream row")?;
             return Err(error).context("write stream spool");
         }
+        if seq.is_multiple_of(INDEX_INTERVAL) {
+            inner.offsets.push(length + bytes.len() as u64);
+        }
         inner.next_seq = next_seq;
         if inner.first_seq.is_none() {
             inner.first_seq = Some(seq);
@@ -190,19 +198,23 @@ impl StreamHub {
         let mut inner = self.inner.lock().expect("stream spool lock");
         let last = inner.next_seq.saturating_sub(1);
         let first = inner.first_seq;
-        let path = inner.spool_path.clone();
         let (reset, backlog) = match resume {
             Resume::Live => (None, Replay::default()),
             Resume::Reset => (Some(reset_event(last, "unknown_cursor")), Replay::default()),
             Resume::After(cursor) => {
                 if cursor > last {
                     (Some(reset_event(last, "unknown_cursor")), Replay::default())
+                } else if cursor == last {
+                    (None, Replay::default())
                 } else if first.is_some_and(|oldest| cursor + 1 < oldest) {
                     let oldest = first.expect("oldest seq");
                     let from = oldest.saturating_sub(1);
-                    (Some(reset_event(from, "expired")), read_after(&path, from)?)
+                    (
+                        Some(reset_event(from, "expired")),
+                        read_after(&inner, from)?,
+                    )
                 } else {
-                    (None, read_after(&path, cursor)?)
+                    (None, read_after(&inner, cursor)?)
                 }
             }
         };
@@ -273,28 +285,22 @@ pub fn validate(listen: &str, stream_id: &str, token: &str, spool: &Path) -> Res
     Ok(())
 }
 
-/// Reject output/health aliases before spool recovery can change either file.
-pub fn require_distinct(spool: &Path, other: &Path) -> Result<()> {
+/// Reject aliases before opening or repairing any configured file.
+pub fn require_distinct(path: &Path, other: &Path) -> Result<()> {
     fn resolved(path: &Path) -> Result<PathBuf> {
         if path.exists() {
             return Ok(fs::canonicalize(path)?);
         }
-        anyhow::ensure!(
-            !path.is_symlink(),
-            "cannot resolve missing stream/output symlink target"
-        );
+        anyhow::ensure!(!path.is_symlink(), "cannot resolve missing symlink target");
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         Ok(fs::canonicalize(parent)?.join(path.file_name().context("missing file name")?))
     }
-    let same = resolved(spool)? == resolved(other)?
-        || (spool.exists() && other.exists() && same_file::is_same_file(spool, other)?);
-    anyhow::ensure!(
-        !same,
-        "stream spool must differ from output and health files"
-    );
+    let same = resolved(path)? == resolved(other)?
+        || (path.exists() && other.exists() && same_file::is_same_file(path, other)?);
+    anyhow::ensure!(!same, "configured paths must refer to distinct files");
     Ok(())
 }
 
@@ -469,9 +475,10 @@ fn repair_trailing_partial(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn load_spool(path: &Path) -> Result<(u64, Option<u64>)> {
+fn load_spool(path: &Path) -> Result<(u64, Option<u64>, Vec<u64>)> {
+    let mut offsets = vec![0];
     if !path.exists() {
-        return Ok((1, None));
+        return Ok((1, None, offsets));
     }
     let file = File::open(path).with_context(|| format!("read stream spool {}", path.display()))?;
     let mut next = 1_u64;
@@ -487,19 +494,28 @@ fn load_spool(path: &Path) -> Result<(u64, Option<u64>)> {
         if first.is_none() {
             first = Some(event.seq);
         }
+        if event.seq.is_multiple_of(INDEX_INTERVAL) {
+            offsets.push(reader.stream_position()?);
+        }
         next = event
             .seq
             .checked_add(1)
             .context("stream sequence exhausted")?;
     }
-    Ok((next, first))
+    Ok((next, first, offsets))
 }
 
-fn read_after(path: &Path, cursor: u64) -> Result<Replay> {
-    let file = File::open(path).context("replay stream spool")?;
+fn read_after(inner: &Inner, cursor: u64) -> Result<Replay> {
+    let index = usize::try_from(cursor / INDEX_INTERVAL)?;
+    let offset = *inner.offsets.get(index).context("missing replay offset")?;
+    let mut file = File::open(&inner.spool_path).context("replay stream spool")?;
     let length = file.metadata()?.len();
+    let remaining = length
+        .checked_sub(offset)
+        .context("stream spool truncated")?;
+    file.seek(SeekFrom::Start(offset))?;
     Ok(Replay {
-        reader: Some(BufReader::new(file.take(length))),
+        reader: Some(BufReader::new(file.take(remaining))),
         cursor,
     })
 }
