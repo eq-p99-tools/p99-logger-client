@@ -59,3 +59,22 @@ jobs:
           cache-to: type=gha,mode=max
           provenance: true
           sbom: true
+
+      - name: Verify and export the published collector
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          image="$REGISTRY/$IMAGE_NAME:sha-${GITHUB_SHA:0:7}"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" = "$GITHUB_SHA"
+          echo '[]' > "$RUNNER_TEMP/empty.json"
+          docker run --rm --network none -v "$RUNNER_TEMP/empty.json:/empty.json:ro" "$image" decode-events /empty.json p99
+          docker save "$image" | gzip -1 > "p99-logger-client-${GITHUB_SHA:0:7}.tar.gz"
+          sha256sum p99-logger-client-*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: p99-logger-client-linux-amd64
+          path: p99-logger-client-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

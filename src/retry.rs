@@ -1,3 +1,4 @@
+use crate::pause;
 use anyhow::Result;
 use eq_network::client::{
     CancellationToken, Client, ClientEvent, ConnectionState, RunError, RunOptions,
@@ -44,12 +45,14 @@ pub fn run(
     mut options: RunOptions,
     initial: Duration,
     mut handle: impl FnMut(ClientEvent) -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<pause::Reason>> {
     options.reconnect = false;
     let mut backoff = Backoff::new(initial);
     while !cancel.is_cancelled() {
+        let mut guard = pause::Guard::default();
         let mut connected_at = None;
         let result = client.run(cancel, options, |event| {
+            guard.check(&event)?;
             if let ClientEvent::Status(status) = &event {
                 if status.state == ConnectionState::Connected {
                     connected_at.get_or_insert_with(Instant::now);
@@ -60,7 +63,14 @@ pub fn run(
         let error = match result {
             Ok(()) => break,
             Err(error) if should_retry(&options, &error) => error,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                if !options.world_only && options.zone_duration.is_none() {
+                    if let Some(reason) = pause::reason(&error) {
+                        return Ok(Some(reason));
+                    }
+                }
+                return Err(error.into());
+            }
         };
         let delay = backoff.after_failure(connected_at.map(|at| at.elapsed()));
         eprintln!(
@@ -69,7 +79,7 @@ pub fn run(
         );
         wait(cancel, delay);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn wait(cancel: &CancellationToken, delay: Duration) {

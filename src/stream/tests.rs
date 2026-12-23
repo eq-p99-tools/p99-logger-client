@@ -90,6 +90,61 @@ fn replay_snapshot_and_live_queue_do_not_duplicate_or_block_each_other() {
 }
 
 #[test]
+fn replay_seeks_to_the_previous_checkpoint_before_and_after_restart() {
+    let dir = TestDir::new();
+    let path = dir.0.join("stream.jsonl");
+    let mut hub = StreamHub::open(&path, "chat.jsonl").unwrap();
+    let last = 2 * INDEX_INTERVAL + 3;
+    let mut ends = vec![0];
+    for seq in 1..=last {
+        hub.append("ExamplePlayer", &format!("variable length {seq}"))
+            .unwrap();
+        if seq.is_multiple_of(INDEX_INTERVAL) {
+            ends.push(fs::metadata(&path).unwrap().len());
+        }
+    }
+    let length = fs::metadata(&path).unwrap().len();
+    let stop = AtomicBool::new(false);
+    for restart in [false, true] {
+        if restart {
+            drop(hub);
+            hub = StreamHub::open(&path, "chat.jsonl").unwrap();
+        }
+        for cursor in [
+            INDEX_INTERVAL - 1,
+            INDEX_INTERVAL,
+            INDEX_INTERVAL + 1,
+            last - 1,
+        ] {
+            let mut follower = hub.follow(Resume::After(cursor)).unwrap();
+            let reader = follower.backlog.reader.as_ref().unwrap();
+            let start = ends[(cursor / INDEX_INTERVAL) as usize];
+            assert_eq!(reader.get_ref().limit(), length - start);
+            for seq in cursor + 1..=last {
+                let row = follower.backlog.next(&stop).unwrap().unwrap();
+                assert!(row.starts_with(&format!("id: {seq}\n")));
+            }
+            assert!(follower.backlog.next(&stop).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn replay_at_head_skips_the_file_and_follows_new_records() {
+    let dir = TestDir::new();
+    let hub = StreamHub::open(&dir.0.join("stream.jsonl"), "chat.jsonl").unwrap();
+    for cursor in [0, 1] {
+        let follower = hub.follow(Resume::After(cursor)).unwrap();
+        assert!(follower.backlog.reader.is_none());
+        assert!(follower.reset.is_none());
+        let seq = hub.append("ExamplePlayer", "new").unwrap();
+        assert_eq!(seq, cursor + 1);
+        let row = follower.live.try_recv().unwrap();
+        assert!(row.starts_with(&format!("id: {seq}\n")));
+    }
+}
+
+#[test]
 fn slow_subscriber_disconnects_and_can_resume_every_missed_row() {
     let dir = TestDir::new();
     let hub = StreamHub::open(&dir.0.join("stream.jsonl"), "chat.jsonl").unwrap();

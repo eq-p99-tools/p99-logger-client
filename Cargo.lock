@@ -425,6 +425,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "eq-network",
+ "eq-network-game",
  "hex",
  "same-file",
  "serde",
