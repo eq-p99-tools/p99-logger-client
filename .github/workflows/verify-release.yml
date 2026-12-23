@@ -1,0 +1,40 @@
+name: Verify V64 collector image
+on:
+  push:
+    branches: [codex/verify-logger-7e08e6c]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/eq-p99-tools/p99-logger-client:sha-7e08e6c
+      REVISION: 7e08e6c2ea77ec6bf027fdeedb33bf480676d620
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull and verify the published linux/amd64 revision
+        run: |
+          for attempt in {1..40}; do
+            if docker pull --platform linux/amd64 "$IMAGE"; then break; fi
+            sleep 10
+          done
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$REVISION"
+          docker inspect -f '{{.Id}} {{.RepoDigests}}' "$IMAGE"
+          printf '[]\n' > "$RUNNER_TEMP/empty.json"
+          docker run --rm --network none -v "$RUNNER_TEMP/empty.json:/empty.json:ro" "$IMAGE" decode-events /empty.json p99
+          docker save "$IMAGE" | gzip -1 > p99-logger-client-7e08e6c.tar.gz
+          sha256sum p99-logger-client-7e08e6c.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p99-logger-client-7e08e6c-linux-amd64
+          path: p99-logger-client-7e08e6c.tar.gz
+          retention-days: 2
