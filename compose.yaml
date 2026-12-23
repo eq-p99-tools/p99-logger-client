@@ -1,7 +1,7 @@
 services:
   collector:
     build: .
-    image: ghcr.io/rm-you/p99-logger-client:latest
+    image: ghcr.io/eq-p99-tools/p99-logger-client:latest
     user: "${P99_UID:-1000}:${P99_GID:-1000}"
     command: ["/config/config.json"]
     restart: unless-stopped

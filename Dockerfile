@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1-alpine@sha256:a10e64dd139b7387337c7fbe8aca31b959b57b2fd4c8ae20a02cf1d6ea424dce AS build
+FROM rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
 WORKDIR /build
 RUN apk add --no-cache git musl-dev && rustup component add clippy rustfmt
 COPY Cargo.toml Cargo.lock ./
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM scratch
 ARG VCS_REF
-LABEL org.opencontainers.image.source="https://github.com/rm-you/p99-logger-client" \
+LABEL org.opencontainers.image.source="https://github.com/eq-p99-tools/p99-logger-client" \
       org.opencontainers.image.description="Headless Project 1999 and Project Quarm chat logger" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.revision="$VCS_REF"

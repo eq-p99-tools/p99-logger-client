@@ -4,6 +4,7 @@
   "pass": "YOUR_PASSWORD",
   "server": "Project 1999: Green (Velious, PvE)",
   "character": "YOUR_CHARACTER",
+  "reconnect_seconds": 30,
   "output": "/data/chat.jsonl",
   "health": "/data/health.json"
 }
