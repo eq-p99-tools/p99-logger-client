@@ -21,7 +21,7 @@ serde_json = "1"
 same-file = "1"
 signal-hook = "0.3"
 zeroize = { version = "1", features = ["serde"] }
-eq-network = { git = "https://github.com/eq-p99-tools/eq-network", rev = "61fbfb7438d010325e78ee88658158015cb8138d" }
+eq-network = { git = "https://github.com/eq-p99-tools/eq-network", rev = "246bcd8d996fc31f52175f40b941b0e742b3b365" }
 
 [lints.rust]
 unsafe_code = "forbid"
