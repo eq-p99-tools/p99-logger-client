@@ -1,3 +1,4 @@
+mod retry;
 mod stream;
 
 use anyhow::{ensure, Context, Result};
@@ -417,6 +418,7 @@ fn main() -> Result<()> {
         "usage: p99-logger-client CONFIG [--world-only]"
     );
     let config: Config = serde_json::from_slice(&fs::read(&args[1])?)?;
+    ensure!(!config.server.is_empty(), "server name is required");
     let identity = ClientIdentity::new(
         fs::read_to_string("/etc/hostname")
             .context("read container hostname")?
@@ -439,8 +441,11 @@ fn main() -> Result<()> {
         .filter(|seconds| *seconds > 0)
         .map(Duration::from_secs);
     let world_only = args.iter().any(|arg| arg == "--world-only");
+    ensure!(
+        world_only || !config.character.is_empty(),
+        "character name is required"
+    );
     let mut options = RunOptions::default();
-    options.reconnect = zone_duration.is_none() && !world_only;
     options.world_only = world_only;
     options.zone_duration = zone_duration;
     let stream_server = match &config.stream {
@@ -476,9 +481,11 @@ fn main() -> Result<()> {
         &config,
         stream_server.as_ref().map(|(hub, _)| Arc::clone(hub)),
     )?;
-    let run_result = client.run(
+    let run_result = retry::run(
+        &client,
         &CancellationToken::from(stop),
         options,
+        Duration::from_secs(config.reconnect_seconds),
         |event| match event {
             ClientEvent::Record(record) => log.emit(&record),
             ClientEvent::Progress(_) => Ok(()),
@@ -490,13 +497,6 @@ fn main() -> Result<()> {
             }
             ClientEvent::Diagnostic(message) => {
                 eprintln!("{message}");
-                Ok(())
-            }
-            ClientEvent::Reconnecting {
-                error,
-                delay_seconds,
-            } => {
-                eprintln!("Connection ended: {error}. Reconnecting in {delay_seconds} seconds");
                 Ok(())
             }
             _ => Ok(()),

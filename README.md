@@ -5,10 +5,10 @@ character, keeps the character at its saved position, and writes received
 communications as JSONL. It runs headlessly without Wine or the EverQuest
 executable.
 
-The client supports the Titanium/P99 V62 protocol and Project Quarm's
-Windows TAKP/EQMac protocol. P99
-Green has live coverage for auction and OOC messages, including complete item
-links. Quarm login, zone entry, received chat, and outbound tells have been
+The client supports Project 1999's Titanium protocol and Project Quarm's
+Windows TAKP/EQMac protocol. Earlier builds logged live auction and OOC
+messages on P99 Green, including complete item links. Quarm login, zone
+entry, received chat, and outbound tells have been
 exercised through the Android client. A live retest also confirmed that the DLL
 version announcement removes the outdated-client warning. See
 [the Quarm protocol notes](docs/quarm-protocol.md) for the packet flow and
@@ -35,6 +35,7 @@ The public P99 server-list names are:
 | --- | --- |
 | Green | `Project 1999: Green (Velious, PvE)` |
 | Blue | `Project 1999: Blue (Velious, PvE)` |
+| Red | `Project 1999: Red (Kunark, PvP)` |
 
 The only required values are the login account, password, server, and
 character. A fictional Blue configuration is:
@@ -69,10 +70,10 @@ appends ` Server` to the registered world name. Use the complete server-list nam
 
 The optional fields are `protocol` (default `project1999`), `host`, `port`,
 `assets`, `output`, `health`, `channels`, `include_raw` (default `false`),
-`reconnect_seconds` (default `30`), and `stream`. `host` and `port` override the
-selected protocol's endpoint. With no `output`, JSONL is written only to
-standard output. Omitting `stream` leaves the process exactly as a JSONL logger:
-nothing listens, and no second file is written.
+[`reconnect_seconds`](#reconnecting) (default `30`), and `stream`.
+`host` and `port` override the selected protocol's endpoint. With no `output`,
+JSONL is written only to standard output. Omitting `stream` disables the HTTP
+listener and its spool.
 
 For P99, omitting `assets` uses the inventory compiled into the binary; set it
 to a readable path to override that inventory. Quarm's implemented handshake
@@ -93,29 +94,29 @@ names match the familiar EverQuest chat commands:
 ```
 
 To collect only guild chat, use `"channels": ["gu"]`. The canonical names are
-`guild`, `group`, `shout`, `auction`, `ooc`, `broadcast`, `tell`, `say`,
-`gm_say`, `raid`, `emote`, `motd`, `system`, `guild_motd`, and `unknown`.
+`guild`, `group`, `shout`, `auction`, `ooc`, `broadcast`, `tell`, `tell_echo`, `say`,
+`gm_say`, `raid`, `emote`, `motd`, `system`, `guild_motd`, `guild_motd_reply`, and `unknown`.
 Filtering applies to decoded chat records; malformed recognized packets remain
 visible as `decode_error` records.
 
-For P99, the repository and published image include checksums for the installed zone
-and model archives, along with the world validation files. The server supplies
-a manifest of filenames during world login and zone handoff; the client looks
-up and sends only the requested checksums. No zone selection is needed in the
-configuration.
+### P99 asset inventory
 
-To refresh the inventory after a P99 patch or use a different installation,
-generate it from the current game files; the files are not needed afterward:
+The pinned SDK bundles the P99 V64 inventory, including `spells_us.txt`,
+`dsetup.dll`, and `p99_assets.s3d`. A configured `assets` file overrides it.
+After upgrading, remove an outdated override or regenerate it from the patched
+installation. During world login and zone handoff the server supplies a list
+of filenames. The client sends only the requested checksums. No zone selection
+is needed in the configuration.
+
+To generate a custom inventory, run the following command with the current
+game files. The collector only needs the resulting JSON file.
 
 ```sh
-mkdir -p .local/collector/config .local/collector/data
-cp config.example.json .local/collector/config/config.json
-chmod 600 .local/collector/config/config.json
-
+mkdir -p .local/collector/config
 docker run --rm --network none --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=/absolute/path/to/EverQuest,target=/eq,readonly" \
   --mount "type=bind,source=$(pwd)/.local/collector/config,target=/out" \
-  ghcr.io/rm-you/p99-logger-client:latest \
+  ghcr.io/eq-p99-tools/p99-logger-client:latest \
   scan-assets /eq /out/assets.json
 ```
 
@@ -138,6 +139,17 @@ assets, but live zone entry has only been verified in East Commonlands.
 
 ## Run with Compose
 
+For a first run, create the private configuration and data directories.
+
+```sh
+mkdir -p .local/collector/config .local/collector/data
+cp -n config.example.json .local/collector/config/config.json
+chmod 600 .local/collector/config/config.json
+```
+
+Edit `.local/collector/config/config.json` before starting the collector.
+Use `docker compose build` first to run the source in your checkout.
+
 ```sh
 P99_UID=$(id -u) P99_GID=$(id -g) docker compose up -d
 tail -f .local/collector/data/chat.jsonl
@@ -150,11 +162,22 @@ capabilities, uses a read-only root filesystem and configuration mount, and
 appends JSONL to `.local/collector/data/chat.jsonl`. Its health check requires
 completed zone entry and recent valid server traffic.
 
-On connection loss, the process reports the failure and repeats the complete
-login flow after `reconnect_seconds`, deriving fresh keys for every session.
-SIGTERM closes the active session. Docker's `unless-stopped` policy restarts a
-process that exits. The JSONL file is append-only and needs an external
-retention policy.
+The JSONL file is append-only and needs an external retention policy.
+
+### Reconnecting
+
+The collector retries transient failures indefinitely. Each attempt starts a
+fresh login. The first wait is `reconnect_seconds` (minimum 10 seconds), then
+the wait doubles up to five minutes. The default schedule is **30, 60, 120,
+240, 300, 300, … seconds**. Values above 300 start at the cap. Once a session
+stays connected for at least the initial wait, the next failure starts over at
+that wait. The optional stream stays open during retries.
+
+SIGINT and SIGTERM interrupt a retry wait. `--world-only` and a positive
+`--duration` run once. A confirmed credential rejection, player admission
+error, or failure writing records or health data ends the process. Compose's
+`unless-stopped` policy can restart it, so stop the collector before correcting
+bad credentials.
 
 ## Optional log stream
 
@@ -209,15 +232,24 @@ on startup; malformed complete rows fail startup. Writes are flushed, not fsynce
 this is restart replay, not a power-loss durability guarantee. Spool write errors
 are reported through the same failure path as output errors.
 
-EverQuest may temporarily deny a new world entry when the previous session did
-not exit cleanly. The collector treats that response as a connection failure
-and keeps retrying; it does not reuse the rejected session's keys.
-
 ## JSONL records
 
-Each record includes a UTC timestamp, server, character, zone, local session
-ID, message ID, numeric channel, channel name, sender, nonempty target, and
-original opcode. Successfully decoded records contain readable text without
+The logger writes the SDK's flat records directly. Each includes a UTC
+timestamp, server, character, zone, session ID, message ID, type, and opcode.
+Channel messages carry `channel`, `channel_name`, `sender`, `text`, and a
+nonempty `target` when present. Consumers should ignore unfamiliar fields
+such as `language`, `language_skill`, and `message_type`.
+
+Channel 14 changed from `unknown` to `tell_echo` since the September SDK.
+Add `tell_echo` to your filter if you relied on `unknown` to capture it.
+A P99 system line without a speaker can now omit `sender`.
+
+[TunnelQuestBot](https://github.com/jamesjamail/TunnelQuestBot) reads the
+JSONL file directly. Use `"channels": ["auc", "ooc"]` for auctions and player
+link requests. Its Compose setup selects the collector with `P99_LOGGER_IMAGE`
+or a per-server override. Set that to the published image tag you want to run.
+
+Successfully decoded records contain readable text without
 duplicating the original packet and message bytes. Set `include_raw` to `true`
 when collecting reverse-engineering data to add `payload_hex`, `message`, and
 `message_hex`.
@@ -265,6 +297,9 @@ fit into the command and session architecture.
 
 ## Build and release
 
+Local builds require Rust 1.99 or newer. Run `cargo test --locked --all-targets`
+to test the pinned revision. To build the container, run
+
 ```sh
 docker build -t p99-logger-client .
 ```
@@ -274,19 +309,11 @@ stripped static binary in a `scratch` image.
 The GitHub Actions workflow builds `linux/amd64`. Pull requests build without
 publishing. Merges to `main`, version tags, and manual runs publish
 provenance/SBOM-enabled images to
-`ghcr.io/rm-you/p99-logger-client`, tagged by commit; the default branch also
+`ghcr.io/eq-p99-tools/p99-logger-client`, tagged by commit. The default branch also
 publishes `latest`.
 
-The application pins the reviewed `eq-network` commit until the initial crates.io
-release is published.
-
-### Login failures
-
-A confirmed account/password rejection stops the client immediately, even with
-reconnection enabled. Correct the credentials before starting another session.
-Transient connection failures retain the normal retry behavior. Native callers
-can downcast the error from `Client::run` to `client::LoginError::InvalidCredentials`;
-this uses the bad-password response detector in the shared SSO login crate.
+The `eq-network` revision in `Cargo.toml` determines the bundled P99 inventory.
+When updating it, regenerate `Cargo.lock` with `cargo check` and commit both files.
 
 ## License
 
