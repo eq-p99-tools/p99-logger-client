@@ -114,5 +114,4 @@ Only write what you did. "Not run" is a fine answer.
 - Files of the game.
 - Code copied from any other project, whatever its license, or decompiled code. Read how it
   behaves, then write your own. Using a project as a dependency is fine.
-- Details of a server's login protection or cheat detection, or ways round them.
 - Your own machine's paths, or links to agent sessions and chats, also in commit messages.
