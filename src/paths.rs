@@ -13,9 +13,10 @@ pub(super) fn validate(config: &Config, config_path: &Path) -> Result<()> {
     let temp = config.health.as_deref().map(health_temp);
     let sysinfo = config.sysinfo_stamp();
     // The profile is optional: without its folder nothing is read or written there.
-    let profile = config
-        .pc_profile()
-        .filter(|path| path.parent().is_some_and(Path::exists));
+    let profile = config.pc_profile().filter(|path| {
+        path.parent()
+            .is_some_and(|folder| folder.as_os_str().is_empty() || folder.exists())
+    });
     let paths = [
         ("config", Some(config_path)),
         ("assets", config.assets.as_deref()),
@@ -59,6 +60,8 @@ mod tests {
         assert!(validate(&config, source).is_err());
         config.output = Some("log.jsonl".into());
         validate(&config, source).unwrap();
+        config.pc_profile = "log.jsonl".into();
+        assert!(validate(&config, source).is_err());
     }
 
     #[test]
