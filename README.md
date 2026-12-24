@@ -215,6 +215,8 @@ the part before the first dot, in capitals, with only letters, digits and
 hyphens, up to 15 characters. Without that mount it sends the container's name,
 which is an ID that changes whenever the container is recreated. On Docker
 Desktop the mounted name is the one of Docker's virtual machine, not the PC's.
+If the host has no `/etc/hostname`, Docker creates an empty folder there for the
+mount; leave that mount out on such a host.
 
 If the shared folder isn't mounted or can't be written, the collector still
 runs. It logs which folder to mount, takes the user name from `USER`, and
