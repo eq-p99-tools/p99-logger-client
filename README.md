@@ -318,6 +318,9 @@ fit into the command and session architecture.
 
 ## Build and release
 
+Before you send a change, read [AGENTS.md](AGENTS.md), also if a coding agent writes
+it for you.
+
 Local builds require Rust 1.99 or newer. Run `cargo test --locked --all-targets`
 to test the pinned revision. To build the container, run
 
