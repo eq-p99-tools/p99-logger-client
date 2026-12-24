@@ -1,9 +1,9 @@
 //! Weekly P99 system-info report for the headless collector.
 //!
-//! The SDK hardcodes the Windows XP Service Pack 2 OS block when it encodes
-//! the record. This host does not measure the container. It sends the SDK
-//! default machine fields and keeps the send stamp on the writable data
-//! volume.
+//! The SDK writes the Windows XP Service Pack 2 OS block when it encodes the
+//! record. A container has no display or adapter to measure, so the other
+//! fields describe one fixed, modest PC of that era. The send stamp is kept on
+//! the writable data volume.
 
 use anyhow::{Context, Result};
 use eq_network_game::sysinfo::{Machine, SysInfo};
@@ -12,6 +12,30 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+/// The game's smallest usual window, given for the desktop as well.
+const SCREEN: (u32, u32) = (800, 600);
+
+/// The fixed PC every collector reports.
+fn minimal_pc() -> SysInfo {
+    SysInfo {
+        cpu: "Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz".into(),
+        // The memory, colour depth, texture memory and format answers are the
+        // ones the graphical client sends.
+        physical_mb: 1024,
+        virtual_mb: 2048,
+        color_depth: 32,
+        desktop_width: SCREEN.0,
+        desktop_height: SCREEN.1,
+        screen_width: SCREEN.0,
+        screen_height: SCREEN.1,
+        refresh_hz: 60,
+        texture_memory: 0x3f60_0000,
+        formats: [1, 1, 1],
+        adapter: "NVIDIA GeForce 9500 GT".into(),
+        device: r"\\.\DISPLAY1".into(),
+    }
+}
 
 #[derive(Debug)]
 pub struct LoggerMachine {
@@ -41,10 +65,7 @@ impl Machine for LoggerMachine {
     }
 
     fn measure(&self) -> SysInfo {
-        // The SDK writes Windows XP Service Pack 2 into every encoded
-        // record. Leave the host-measured fields at the SDK default so the
-        // collector does not invent a CPU, adapter, or display.
-        SysInfo::default()
+        minimal_pc()
     }
 }
 
@@ -84,15 +105,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_report_uses_the_sdk_windows_xp_block() {
-        let record = LoggerMachine::open(PathBuf::from("missing-sysinfo")).measure();
-        let packet = record.encode();
-        assert_eq!(record, SysInfo::default());
-        assert_eq!(
-            packet.body[196..212],
-            [2, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]
-        );
-        assert!(packet.body[216..].starts_with(b"Service Pack 2\0"));
+    fn the_report_describes_a_whole_windows_xp_pc() {
+        let body = LoggerMachine::open(PathBuf::from("missing-sysinfo"))
+            .measure()
+            .encode()
+            .body;
+        let word = |at: usize| u32::from_le_bytes(body[at..at + 4].try_into().unwrap());
+        // Each string is whole and ends inside its field.
+        assert!(body[25..76].starts_with(b"Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz\0"));
+        assert!(body[123..155].starts_with(b"NVIDIA GeForce 9500 GT\0"));
+        assert!(body[155..188].starts_with(b"\\\\.\\DISPLAY1\0"));
+        assert_eq!((word(76), word(80)), (1024, 2048));
+        // Colour depth, width and height of the desktop, then of the screen.
+        assert_eq!((word(84), word(88), word(92)), (32, 800, 600));
+        assert_eq!((word(100), word(104), word(108)), (32, 800, 600));
+        assert_eq!(word(112), 60);
+        assert_eq!(word(116), 0x3f60_0000);
+        assert_eq!(body[120..123], [1, 1, 1]);
+        // Windows XP Service Pack 2.
+        assert_eq!([word(196), word(200), word(204), word(208)], [2, 5, 1, 2]);
+        assert!(body[216..].starts_with(b"Service Pack 2\0"));
     }
 
     #[test]
