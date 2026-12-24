@@ -326,9 +326,10 @@ docker build -t p99-logger-client .
 ```
 
 On Project 1999 the collector also sends the official client's weekly
-system-info report. The SDK hardcodes that record as Windows XP Service Pack 2.
-The collector does not measure the container. The send time is kept in a
-`sysinfo` file beside the health file on the writable data volume.
+system-info report. The collector does not measure the container: every report
+describes the same modest Windows XP Service Pack 2 PC with an 800x600 screen.
+The send time is kept in a `sysinfo` file beside the health file on the writable
+data volume.
 
 The Docker build checks formatting, runs Rust tests and Clippy, and creates a
 stripped static binary in a `scratch` image.
