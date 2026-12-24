@@ -1,6 +1,8 @@
 mod args;
+mod identity;
 mod paths;
 mod pause;
+mod profile;
 mod retry;
 mod stream;
 mod sysinfo;
@@ -10,8 +12,8 @@ use eq_network::{
     assets::Assets,
     chat,
     client::{
-        CancellationToken, Client, ClientConfig, ClientEvent, ClientIdentity, ConnectionState,
-        Record, ServerProtocol, SessionStatus,
+        CancellationToken, Client, ClientConfig, ClientEvent, ConnectionState, Record,
+        ServerProtocol, SessionStatus,
     },
     world::WorldEvent,
 };
@@ -55,6 +57,9 @@ struct Config {
     /// Optional SSE follower. Absent means the process only writes the JSONL dump.
     #[serde(default)]
     stream: Option<StreamConfig>,
+    /// The PC described to P99, shared by every logger on this one.
+    #[serde(default = "default_pc_profile")]
+    pc_profile: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -91,9 +96,17 @@ impl Config {
     pub(crate) fn sysinfo_stamp(&self) -> Option<PathBuf> {
         sysinfo::stamp_path(self.health.as_deref(), self.output.as_deref())
     }
+
+    /// Only P99 is told about the PC, so no other server's logger has one.
+    pub(crate) fn pc_profile(&self) -> Option<&Path> {
+        (self.protocol == ServerProtocol::Project1999).then_some(self.pc_profile.as_path())
+    }
 }
 const fn default_reconnect() -> u64 {
     30
+}
+fn default_pc_profile() -> PathBuf {
+    PathBuf::from("/pc/profile.json")
 }
 
 /// Load a caller-supplied checksum inventory or the one compiled into the client.
@@ -128,6 +141,7 @@ mod config_tests {
         assert_eq!(config.reconnect_seconds, 30);
         assert_eq!(config.output, None);
         assert_eq!(config.health, None);
+        assert_eq!(config.pc_profile(), Some(Path::new("/pc/profile.json")));
         assert!(config.stream.is_none());
         assert!(!config.include_raw);
         assert_eq!(config.channels, None);
@@ -149,6 +163,7 @@ mod config_tests {
         assert_eq!(client.protocol, ServerProtocol::Quarm);
         assert_eq!(client.host, "loginserver.takproject.net");
         assert_eq!(client.port, 6000);
+        assert_eq!(config.pc_profile(), None);
     }
 
     #[test]
@@ -436,16 +451,17 @@ fn main() -> Result<()> {
         options.world_only || !config.character.is_empty(),
         "character name is required"
     );
-    let identity = ClientIdentity::new(
-        fs::read_to_string("/etc/hostname")
-            .context("read container hostname")?
-            .trim()
-            .to_owned(),
-        std::env::var("USER").unwrap_or_else(|_| "nobody".into()),
-    );
+    let pc = match config.pc_profile() {
+        Some(path) => profile::PcProfile::load(path)?,
+        None => None,
+    };
+    let identity = identity::of_this_pc(pc.as_ref())?;
+    let reported = pc
+        .as_ref()
+        .map_or_else(sysinfo::built_in_pc, profile::PcProfile::sysinfo);
     let machine = config
         .sysinfo_stamp()
-        .map(|stamp| Arc::new(sysinfo::LoggerMachine::open(stamp)));
+        .map(|stamp| Arc::new(sysinfo::LoggerMachine::open(reported, stamp)));
     let mut client_config = config.client_config();
     if let Some(machine) = &machine {
         client_config.sysinfo =

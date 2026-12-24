@@ -12,6 +12,9 @@ services:
     volumes:
       - ./.local/collector/config:/config:ro
       - ./.local/collector/data:/data
+      # Every logger on this PC mounts the same two; see "Run several loggers on one PC".
+      - ${P99_PC_DIR:-${HOME}/.config/p99-logger-client}:/pc
+      - /etc/hostname:/pc-hostname:ro
     healthcheck:
       test: ["CMD", "/p99-logger-client", "health", "/data/health.json"]
       interval: 30s
