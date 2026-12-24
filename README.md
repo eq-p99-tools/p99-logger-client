@@ -70,7 +70,8 @@ appends ` Server` to the registered world name. Use the complete server-list nam
 
 The optional fields are `protocol` (default `project1999`), `host`, `port`,
 `assets`, `output`, `health`, `channels`, `include_raw` (default `false`),
-[`reconnect_seconds`](#reconnecting) (default `30`), and `stream`.
+[`reconnect_seconds`](#reconnecting) (default `30`), `stream`, and
+[`pc_profile`](#the-pc-that-p99-sees) (default `/pc/profile.json`).
 `host` and `port` override the selected protocol's endpoint. With no `output`,
 JSONL is written only to standard output. Omitting `stream` disables the HTTP
 listener and its spool.
@@ -139,10 +140,11 @@ assets, but live zone entry has only been verified in East Commonlands.
 
 ## Run with Compose
 
-For a first run, create the private configuration and data directories.
+For a first run, create the private configuration and data directories, and the
+folder that [every logger on this PC shares](#run-several-loggers-on-one-pc).
 
 ```sh
-mkdir -p .local/collector/config .local/collector/data
+mkdir -p .local/collector/config .local/collector/data ~/.config/p99-logger-client
 cp -n config.example.json .local/collector/config/config.json
 chmod 600 .local/collector/config/config.json
 ```
@@ -163,6 +165,157 @@ appends JSONL to `.local/collector/data/chat.jsonl`. Its health check requires
 completed zone entry and recent valid server traffic.
 
 The JSONL file is append-only and needs an external retention policy.
+
+### The PC that P99 sees
+
+On Project 1999 the collector sends two things about the PC it runs on, as the
+official client does: a weekly system-info report, and a computer and user name
+at every login. Both should be valid, and the same for every logger on a PC.
+Project Quarm gets neither, and a Quarm logger does not use the files below.
+
+A container has no display or graphics card to measure, so the hardware comes
+from a **PC profile**, a JSON file at `pc_profile`. The first logger to start
+creates it by picking one of a few common desktop PCs, a display that suits it,
+and a common first name as the user name. After that the program never changes
+it. This is a made-up example:
+
+```json
+{
+  "user_name": "sample",
+  "windows": "xp_sp2",
+  "cpu": "Example(R) CPU 1000 @ 3.00GHz",
+  "graphics_card": "Example Graphics 100",
+  "desktop": [1920, 1080],
+  "window": [800, 600],
+  "refresh_hz": 60
+}
+```
+
+| Field | Allowed values |
+| --- | --- |
+| `user_name` | 1 to 15 characters |
+| `windows` | `xp_sp2`, `xp_sp3` or `win10_11` |
+| `cpu` | 1 to 50 characters |
+| `graphics_card` | 1 to 32 characters, or up to 64 with `win10_11` |
+| `desktop` | width and height, at least 1280 by 1024 |
+| `window` | width and height, at least 640 by 480 and no larger than `desktop` |
+| `refresh_hz` | 1 to 1000 |
+
+Text must be printable ASCII. Every field is required and no others are allowed.
+If the file exists but can't be used, the collector names the field and stops
+before login. It leaves the file as it is.
+
+To change the profile, stop every logger on the PC, edit the file and start them
+again, since they read it only at start. To use it on another PC, copy it into
+that PC's shared folder before the first logger starts there.
+
+The computer name is the PC's own. Compose mounts the host's `/etc/hostname` at
+`/pc-hostname`, and the collector sends it the way Windows writes such names:
+the part before the first dot, in capitals, with only letters, digits and
+hyphens, up to 15 characters. Without that mount it sends the container's name,
+which is an ID that changes whenever the container is recreated. On Docker
+Desktop the mounted name is the one of Docker's virtual machine, not the PC's.
+
+If the shared folder isn't mounted or can't be written, the collector still
+runs. It logs which folder to mount, takes the user name from `USER`, and
+reports a built-in Windows XP Service Pack 2 PC with an 800x600 screen.
+
+The time of the last weekly report is kept in a `sysinfo` file beside the health
+file on the writable data volume.
+
+### Run several loggers on one PC
+
+Loggers on the same PC, such as one for Green and one for Blue, should describe
+the same PC. Mount the same two things from the host into each of them:
+
+```yaml
+- ${HOME}/.config/p99-logger-client:/pc
+- /etc/hostname:/pc-hostname:ro
+```
+
+Whichever logger starts first creates `profile.json` in that folder, and the
+others use it. They may all start at the same moment.
+
+This `compose.yaml` runs Green and Blue together:
+
+```yaml
+x-logger: &logger
+  image: ghcr.io/eq-p99-tools/p99-logger-client:latest
+  user: "${P99_UID:-1000}:${P99_GID:-1000}"
+  command: ["/config/config.json"]
+  restart: unless-stopped
+  stop_grace_period: 30s
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  healthcheck:
+    test: ["CMD", "/p99-logger-client", "health", "/data/health.json"]
+    interval: 30s
+    timeout: 5s
+    start_period: 90s
+    retries: 3
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  green:
+    <<: *logger
+    volumes:
+      - ./.local/green/config:/config:ro
+      - ./.local/green/data:/data
+      - ${HOME}/.config/p99-logger-client:/pc
+      - /etc/hostname:/pc-hostname:ro
+  blue:
+    <<: *logger
+    volumes:
+      - ./.local/blue/config:/config:ro
+      - ./.local/blue/data:/data
+      - ${HOME}/.config/p99-logger-client:/pc
+      - /etc/hostname:/pc-hostname:ro
+```
+
+Create the folders first. Otherwise Docker creates them as root, and the
+unprivileged loggers can't write there.
+
+```sh
+mkdir -p .local/green/config .local/green/data .local/blue/config .local/blue/data \
+  ~/.config/p99-logger-client
+cp -n config.example.json .local/green/config/config.json
+cp -n config.example.json .local/blue/config/config.json
+chmod 600 .local/*/config/config.json
+```
+
+Give each configuration its own account, character and `server`, then start both:
+
+```sh
+P99_UID=$(id -u) P99_GID=$(id -g) docker compose up -d
+docker compose logs | grep "PC profile"
+```
+
+Each logger says once at start which profile it uses. One line ends in
+`(created)` and the other in `(found)`; later starts all say `(found)`. A line
+that begins with `No PC profile` means the shared folder is missing or that
+logger can't write to it. Only the logger that creates the profile needs to
+write there, but any of them may be the first.
+
+- **Shared:** the hardware, the Windows version, the user name and the computer
+  name.
+- **Never shared:** the configuration, chat output, health file, `sysinfo` file
+  and stream spool. Each logger needs its own data folder.
+
+Loggers in separate Compose projects, or started with `docker run`, work the same
+way as long as they mount the same host folder. This repository's `compose.yaml`
+already does. Set `P99_PC_DIR` there to use another folder, and use the same one
+for every logger.
+
+The login packet also carries the logger's network address, and each container
+has its own. To send the PC's address from all of them, you can add
+`network_mode: host` to each service on Linux. A configured `stream` then listens
+directly on the PC, so give each logger its own port and check the address it
+listens on.
 
 ### Reconnecting
 
@@ -195,8 +348,8 @@ Single-attempt modes exit on these failures. Ordinary output errors still
 terminate the process.
 
 Keep the configuration, custom inventory, chat output, health file, health
-temporary file (`health.json.tmp` for the example), sysinfo stamp, and stream
-spool on distinct paths. The collector checks for aliases before opening
+temporary file (`health.json.tmp` for the example), sysinfo stamp, PC profile,
+and stream spool on distinct paths. The collector checks for aliases before opening
 outputs.
 
 ## Optional log stream
@@ -324,12 +477,6 @@ to test the pinned revision. To build the container, run
 ```sh
 docker build -t p99-logger-client .
 ```
-
-On Project 1999 the collector also sends the official client's weekly
-system-info report. The collector does not measure the container: every report
-describes the same modest Windows XP Service Pack 2 PC with an 800x600 screen.
-The send time is kept in a `sysinfo` file beside the health file on the writable
-data volume.
 
 The Docker build checks formatting, runs Rust tests and Clippy, and creates a
 stripped static binary in a `scratch` image.

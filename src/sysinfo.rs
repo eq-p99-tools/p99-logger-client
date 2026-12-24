@@ -1,12 +1,12 @@
 //! Weekly P99 system-info report for the headless collector.
 //!
-//! The SDK writes the Windows XP Service Pack 2 OS block when it encodes the
-//! record. A container has no display or adapter to measure, so the other
-//! fields describe one fixed, modest PC of that era. The send stamp is kept on
-//! the writable data volume.
+//! A container has no display or adapter to measure, so the report describes
+//! the PC in the shared [profile](crate::profile), or one fixed, modest PC
+//! when there is no profile. The send stamp is kept on the writable data
+//! volume.
 
 use anyhow::{Context, Result};
-use eq_network_game::sysinfo::{Machine, SysInfo};
+use eq_network_game::sysinfo::{Machine, SysInfo, WindowsVersion};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -16,9 +16,10 @@ use std::{
 /// The game's smallest usual window, given for the desktop as well.
 const SCREEN: (u32, u32) = (800, 600);
 
-/// The fixed PC every collector reports.
-fn minimal_pc() -> SysInfo {
+/// The PC a collector without a profile reports.
+pub fn built_in_pc() -> SysInfo {
     SysInfo {
+        windows: WindowsVersion::XpServicePack2,
         cpu: "Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz".into(),
         // The memory, colour depth, texture memory and format answers are the
         // ones the graphical client sends.
@@ -39,14 +40,16 @@ fn minimal_pc() -> SysInfo {
 
 #[derive(Debug)]
 pub struct LoggerMachine {
+    pc: SysInfo,
     stamp: PathBuf,
     last: AtomicU64,
 }
 
 impl LoggerMachine {
-    pub fn open(stamp: PathBuf) -> Self {
+    pub fn open(pc: SysInfo, stamp: PathBuf) -> Self {
         let last = read_stamp(&stamp).unwrap_or(0);
         Self {
+            pc,
             stamp,
             last: AtomicU64::new(last),
         }
@@ -65,7 +68,7 @@ impl Machine for LoggerMachine {
     }
 
     fn measure(&self) -> SysInfo {
-        minimal_pc()
+        self.pc.clone()
     }
 }
 
@@ -106,7 +109,7 @@ mod tests {
 
     #[test]
     fn the_report_describes_a_whole_windows_xp_pc() {
-        let body = LoggerMachine::open(PathBuf::from("missing-sysinfo"))
+        let body = LoggerMachine::open(built_in_pc(), PathBuf::from("missing-sysinfo"))
             .measure()
             .encode()
             .body;
@@ -116,7 +119,7 @@ mod tests {
         assert!(body[123..155].starts_with(b"NVIDIA GeForce 9500 GT\0"));
         assert!(body[155..188].starts_with(b"\\\\.\\DISPLAY1\0"));
         assert_eq!((word(76), word(80)), (1024, 2048));
-        // Colour depth, width and height of the desktop, then of the screen.
+        // Colour depth, width and height of the screen, then of the desktop.
         assert_eq!((word(84), word(88), word(92)), (32, 800, 600));
         assert_eq!((word(100), word(104), word(108)), (32, 800, 600));
         assert_eq!(word(112), 60);
@@ -125,6 +128,9 @@ mod tests {
         // Windows XP Service Pack 2.
         assert_eq!([word(196), word(200), word(204), word(208)], [2, 5, 1, 2]);
         assert!(body[216..].starts_with(b"Service Pack 2\0"));
+        // Everything between the fields is zero.
+        let gaps = [73..76, 96..100, 145..155, 167..196, 212..216, 230..344];
+        assert!(gaps.into_iter().flatten().all(|at| body[at] == 0));
     }
 
     #[test]
@@ -140,10 +146,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("p99-sysinfo-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let stamp = dir.join("sysinfo");
-        let machine = LoggerMachine::open(stamp.clone());
+        let machine = LoggerMachine::open(built_in_pc(), stamp.clone());
         assert_eq!(machine.last_reported(), 0);
         machine.record(1_800_000_000).unwrap();
-        assert_eq!(LoggerMachine::open(stamp).last_reported(), 1_800_000_000);
+        assert_eq!(
+            LoggerMachine::open(built_in_pc(), stamp).last_reported(),
+            1_800_000_000
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
