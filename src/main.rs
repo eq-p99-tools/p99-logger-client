@@ -3,6 +3,7 @@ mod paths;
 mod pause;
 mod retry;
 mod stream;
+mod sysinfo;
 
 use anyhow::{ensure, Context, Result};
 use eq_network::{
@@ -12,6 +13,7 @@ use eq_network::{
         CancellationToken, Client, ClientConfig, ClientEvent, ClientIdentity, ConnectionState,
         Record, ServerProtocol, SessionStatus,
     },
+    world::WorldEvent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,6 +86,10 @@ impl Config {
         config.channels.clone_from(&self.channels);
         config.reconnect_delay = Duration::from_secs(self.reconnect_seconds);
         config
+    }
+
+    pub(crate) fn sysinfo_stamp(&self) -> Option<PathBuf> {
+        sysinfo::stamp_path(self.health.as_deref(), self.output.as_deref())
     }
 }
 const fn default_reconnect() -> u64 {
@@ -437,7 +443,15 @@ fn main() -> Result<()> {
             .to_owned(),
         std::env::var("USER").unwrap_or_else(|_| "nobody".into()),
     );
-    let mut client = Client::new(config.client_config(), identity)?;
+    let machine = config
+        .sysinfo_stamp()
+        .map(|stamp| Arc::new(sysinfo::LoggerMachine::open(stamp)));
+    let mut client_config = config.client_config();
+    if let Some(machine) = &machine {
+        client_config.sysinfo =
+            Some(Arc::clone(machine) as Arc<dyn eq_network_game::sysinfo::Machine>);
+    }
+    let mut client = Client::new(client_config, identity)?;
     if config.assets.is_some() {
         client = client.with_assets(load_assets(config.assets.as_deref())?)?;
     }
@@ -490,6 +504,12 @@ fn main() -> Result<()> {
             }
             ClientEvent::Diagnostic(message) => {
                 eprintln!("{message}");
+                Ok(())
+            }
+            ClientEvent::World(WorldEvent::SystemInfoReported { at }) => {
+                if let Some(machine) = &machine {
+                    machine.record(at)?;
+                }
                 Ok(())
             }
             _ => Ok(()),
