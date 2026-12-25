@@ -12,6 +12,11 @@ pub(super) fn health_temp(path: &Path) -> PathBuf {
 pub(super) fn validate(config: &Config, config_path: &Path) -> Result<()> {
     let temp = config.health.as_deref().map(health_temp);
     let sysinfo = config.sysinfo_stamp();
+    // The profile is optional: without its folder nothing is read or written there.
+    let profile = config.pc_profile().filter(|path| {
+        path.parent()
+            .is_some_and(|folder| folder.as_os_str().is_empty() || folder.exists())
+    });
     let paths = [
         ("config", Some(config_path)),
         ("assets", config.assets.as_deref()),
@@ -19,6 +24,7 @@ pub(super) fn validate(config: &Config, config_path: &Path) -> Result<()> {
         ("health", config.health.as_deref()),
         ("health temporary file", temp.as_deref()),
         ("sysinfo stamp", sysinfo.as_deref()),
+        ("pc_profile", profile),
         (
             "stream.spool",
             config.stream.as_ref().map(|s| s.spool.as_path()),
@@ -54,6 +60,8 @@ mod tests {
         assert!(validate(&config, source).is_err());
         config.output = Some("log.jsonl".into());
         validate(&config, source).unwrap();
+        config.pc_profile = "log.jsonl".into();
+        assert!(validate(&config, source).is_err());
     }
 
     #[test]
@@ -80,6 +88,10 @@ mod tests {
         config.stream.as_mut().unwrap().spool = temp;
         assert!(validate(&config, &source).is_err());
         config.stream = None;
+        config.pc_profile = dir.join("sysinfo");
+        assert!(validate(&config, &source).is_err());
+        config.pc_profile = dir.join("missing").join("profile.json");
+        validate(&config, &source).unwrap();
         config.output = Some(assets);
         assert!(validate(&config, &source).is_err());
         fs::remove_file(source).unwrap();
