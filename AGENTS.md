@@ -36,6 +36,7 @@ Otherwise say that the change was not tried live.
 | Settings and command line | `src/main.rs`, `src/args.rs` |
 | Which files may not be the same file | `src/paths.rs` |
 | When to try again, and when to stop until a restart | `src/retry.rs`, `src/pause.rs` |
+| The PC the program describes, one file shared by all loggers on it | `src/profile.rs`, `src/identity.rs` |
 | The stream for other programs | `src/stream.rs` |
 
 To take a newer eq-network, move both of its lines in `Cargo.toml` to the same commit on its
@@ -52,10 +53,11 @@ change for a running collector.
 3. **Never write a secret.** Passwords and tokens stay in `Zeroizing` values and appear in no
    log, record, error or health file. Never print a whole configuration.
 4. **Stop rather than act.** The program stays at the character's place. Death, a zone transfer
-   or a rejected login pause it until a restart. Don't add a way for it to log in again, move
-   or speak on its own.
-5. **Never press a server.** Retries wait longer each time, as `src/retry.rs` says. Don't
-   shorten the shortest wait.
+   or a rejected login pause it until a restart. Don't add a way for it to log in again after
+   such a pause, or to move or speak on its own.
+5. **Never press a server.** Only a lost connection or another passing failure is tried again
+   with a new login, and each wait is longer, as `src/retry.rs` says. Don't shorten the
+   shortest wait.
 6. **Refuse bad settings before anything is opened.** Unknown or conflicting settings and
    options, and two outputs that are the same file, are errors before the login. A new file the
    program writes belongs in the list in `src/paths.rs`.
