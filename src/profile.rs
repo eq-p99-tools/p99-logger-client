@@ -6,9 +6,14 @@
 //! is no profile, because one kept privately would make two loggers on the
 //! same PC describe different ones.
 
+use crate::{
+    hardware,
+    pick::weighted,
+    user_names::{self, USER_NAME_BYTES},
+};
 use anyhow::{anyhow, ensure, Context, Result};
 use eq_network_game::sysinfo::{SysInfo, WindowsVersion};
-use rand::{rngs::OsRng, seq::SliceRandom, Rng};
+use rand::{rngs::OsRng, Rng};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -17,16 +22,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The longest user name the login packet carries.
-const USER_NAME_BYTES: usize = 15;
 /// The report's processor field, without its terminator.
 const CPU_BYTES: usize = 50;
 const SMALLEST_DESKTOP: [u32; 2] = [1280, 1024];
 const SMALLEST_WINDOW: [u32; 2] = [640, 480];
 /// Direct3D's largest surface, so no display is larger.
 const LARGEST_DESKTOP: u32 = 16_384;
-/// The game's smallest usual window.
-const NEW_WINDOW: [u32; 2] = [800, 600];
+
+/// The Windows of a new profile. The two XP versions are what a current PC
+/// reports for a game that runs in that compatibility mode.
+const NEW_WINDOWS: &[(Windows, u32)] = &[
+    (Windows::Win10Or11, 50),
+    (Windows::XpSp2, 30),
+    (Windows::XpSp3, 20),
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Windows {
@@ -207,15 +216,14 @@ impl PcProfile {
     }
 
     fn generate(rng: &mut impl Rng) -> Self {
-        let pc = pick(PCS, rng);
-        let display = pick(pc.displays, rng);
+        let (pc, display) = hardware::generate(rng);
         Self {
-            user_name: (*pick(USER_NAMES, rng)).into(),
-            windows: Windows::XpSp2,
+            user_name: user_names::generate(rng),
+            windows: *weighted(NEW_WINDOWS, rng),
             cpu: pc.cpu.into(),
             graphics_card: pc.graphics_card.into(),
             desktop: display.size,
-            window: NEW_WINDOW,
+            window: hardware::window(display.size, rng),
             refresh_hz: display.hz,
         }
     }
@@ -290,105 +298,10 @@ fn write_shared(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The tables below are never empty.
-fn pick<'a, T>(from: &'a [T], rng: &mut impl Rng) -> &'a T {
-    from.choose(rng).expect("a built-in table has entries")
-}
-
-struct Display {
-    size: [u32; 2],
-    hz: u32,
-}
-
-const fn display(width: u32, height: u32, hz: u32) -> Display {
-    Display {
-        size: [width, height],
-        hz,
-    }
-}
-
-const SXGA: Display = display(1280, 1024, 60);
-const WSXGA: Display = display(1680, 1050, 60);
-const FULL_HD: Display = display(1920, 1080, 60);
-const FULL_HD_144: Display = display(1920, 1080, 144);
-const WUXGA: Display = display(1920, 1200, 60);
-const QHD: Display = display(2560, 1440, 60);
-const QHD_144: Display = display(2560, 1440, 144);
-const UHD: Display = display(3840, 2160, 60);
-
-/// A processor and a graphics card that were sold for the same kind of PC in
-/// the same years, spelled the way Windows reports them, and the displays that
-/// suit them. A display listed twice is twice as likely.
-struct Pc {
-    cpu: &'static str,
-    graphics_card: &'static str,
-    displays: &'static [Display],
-}
-
-const PCS: &[Pc] = &[
-    Pc {
-        // Intel put two spaces before "CPU" in this one.
-        cpu: "Intel(R) Core(TM) i5-4460  CPU @ 3.20GHz",
-        graphics_card: "NVIDIA GeForce GTX 960",
-        displays: &[FULL_HD, FULL_HD, FULL_HD, SXGA, WSXGA],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz",
-        graphics_card: "NVIDIA GeForce GTX 970",
-        displays: &[FULL_HD, FULL_HD, FULL_HD, WSXGA, WUXGA],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i7-6700K CPU @ 4.00GHz",
-        graphics_card: "NVIDIA GeForce GTX 1070",
-        displays: &[FULL_HD, FULL_HD, FULL_HD_144, WUXGA, QHD],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i5-8400 CPU @ 2.80GHz",
-        graphics_card: "NVIDIA GeForce GTX 1060 6GB",
-        displays: &[FULL_HD, FULL_HD, FULL_HD_144, SXGA, WSXGA],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
-        graphics_card: "NVIDIA GeForce GTX 1080",
-        displays: &[FULL_HD, FULL_HD_144, QHD, QHD_144, UHD],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz",
-        graphics_card: "NVIDIA GeForce GTX 1650",
-        displays: &[FULL_HD, FULL_HD, FULL_HD, SXGA, WSXGA],
-    },
-    Pc {
-        cpu: "Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz",
-        graphics_card: "NVIDIA GeForce GTX 1660 SUPER",
-        displays: &[FULL_HD, FULL_HD, FULL_HD_144, WUXGA, QHD],
-    },
-    Pc {
-        // AMD pads its names with spaces to 47 characters.
-        cpu: "AMD Ryzen 5 3600 6-Core Processor              ",
-        graphics_card: "NVIDIA GeForce RTX 2060",
-        displays: &[FULL_HD, FULL_HD, FULL_HD_144, QHD, QHD_144],
-    },
-    Pc {
-        cpu: "AMD Ryzen 5 5600X 6-Core Processor             ",
-        graphics_card: "NVIDIA GeForce RTX 3060",
-        displays: &[FULL_HD, FULL_HD_144, QHD, QHD_144, UHD],
-    },
-    Pc {
-        cpu: "12th Gen Intel(R) Core(TM) i5-12400F",
-        graphics_card: "NVIDIA GeForce RTX 3060",
-        displays: &[FULL_HD, FULL_HD_144, QHD, QHD_144, UHD],
-    },
-];
-
-const USER_NAMES: &[&str] = &[
-    "john", "joe", "mike", "sarah", "dave", "chris", "matt", "steve", "kevin", "brian", "scott",
-    "mark", "eric", "jeff", "tom", "dan", "ryan", "jason", "amy", "lisa", "karen", "anna", "emily",
-    "jen", "laura", "paul", "tim", "greg", "nick", "rob",
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
     use std::{collections::HashSet, sync::Barrier, thread};
 
     const SAMPLE: &str = r#"{
@@ -611,58 +524,55 @@ mod tests {
     }
 
     #[test]
-    fn everything_that_can_be_generated_is_valid() {
-        let sizes = [
-            [1280, 1024],
-            [1680, 1050],
-            [1920, 1080],
-            [1920, 1200],
-            [2560, 1440],
-            [3840, 2160],
-        ];
-        let mut full_hd = 0;
-        for pc in PCS {
-            for display in pc.displays {
-                assert!(sizes.contains(&display.size));
-                assert!(match display.size {
-                    [1920, 1080] | [2560, 1440] => [60, 144].contains(&display.hz),
-                    _ => display.hz == 60,
-                });
-                full_hd += usize::from(display.size == [1920, 1080]);
+    fn every_pc_is_valid_with_every_windows() {
+        for (pc, display) in hardware::all() {
+            for (windows, _) in NEW_WINDOWS {
                 PcProfile {
                     user_name: "sample".into(),
-                    windows: Windows::XpSp2,
+                    windows: *windows,
                     cpu: pc.cpu.into(),
                     graphics_card: pc.graphics_card.into(),
                     desktop: display.size,
-                    window: NEW_WINDOW,
+                    window: display.size,
                     refresh_hz: display.hz,
                 }
                 .check()
                 .unwrap();
             }
-            if pc.cpu.starts_with("AMD") {
-                assert_eq!(pc.cpu.len(), 47);
-            }
         }
-        // Every PC lists five displays, so this is the share of all profiles.
-        assert!(PCS.iter().all(|pc| pc.displays.len() == 5));
-        assert!(full_hd * 2 >= PCS.len() * 5);
-        for name in USER_NAMES {
-            check_text("user_name", name, USER_NAME_BYTES).unwrap();
-            assert!(name.bytes().all(|byte| byte.is_ascii_lowercase()));
-        }
-        assert_eq!(USER_NAMES.iter().collect::<HashSet<_>>().len(), 30);
     }
 
     #[test]
     fn a_generated_profile_survives_its_file() {
-        for _ in 0..200 {
+        for _ in 0..500 {
             let profile = PcProfile::generate(&mut OsRng);
             let bytes = serde_json::to_vec_pretty(&profile).unwrap();
             assert_eq!(PcProfile::parse(&bytes).unwrap(), profile);
-            assert_eq!(profile.windows, Windows::XpSp2);
-            assert_eq!(profile.window, [800, 600]);
+        }
+    }
+
+    #[test]
+    fn generated_profiles_differ() {
+        const PROFILES: usize = 1000;
+        let mut rng = StdRng::seed_from_u64(1);
+        let profiles: Vec<_> = (0..PROFILES)
+            .map(|_| PcProfile::generate(&mut rng))
+            .collect();
+        let reports: HashSet<_> = profiles
+            .iter()
+            .map(|one| one.sysinfo().encode().body)
+            .collect();
+        assert!(reports.len() > PROFILES * 3 / 4, "{}", reports.len());
+        for (windows, share) in NEW_WINDOWS {
+            let count = profiles
+                .iter()
+                .filter(|one| one.windows == *windows)
+                .count();
+            let expected = PROFILES * *share as usize / 100;
+            assert!(
+                count.abs_diff(expected) < PROFILES / 20,
+                "{windows:?}: {count}"
+            );
         }
     }
 }
