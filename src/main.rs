@@ -1,11 +1,14 @@
 mod args;
+mod hardware;
 mod identity;
 mod paths;
 mod pause;
+mod pick;
 mod profile;
 mod retry;
 mod stream;
 mod sysinfo;
+mod user_names;
 
 use anyhow::{ensure, Context, Result};
 use eq_network::{

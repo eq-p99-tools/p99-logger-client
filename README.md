@@ -175,9 +175,10 @@ Project Quarm gets neither, and a Quarm logger does not use the files below.
 
 A container has no display or graphics card to measure, so the hardware comes
 from a **PC profile**, a JSON file at `pc_profile`. The first logger to start
-creates it by picking one of a few common desktop PCs, a display that suits it,
-and a common first name as the user name. After that the program never changes
-it. This is a made-up example:
+creates it with a common desktop PC, a display that suits it, a window size, a
+Windows version and a user name, each chosen at random and the common ones more
+often. After that the program never changes it, and neither does an update. This
+is a made-up example:
 
 ```json
 {
