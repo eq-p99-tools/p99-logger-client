@@ -138,6 +138,11 @@ checksum, refresh the inventory; retrying alone cannot fix it. Malformed
 manifests still fail validation. The expanded inventory covers installed
 assets, but live zone entry has only been verified in East Commonlands.
 
+If the server allows login with a warning about game files, the collector
+writes the warning to standard error and continues. It lists any recognized
+files or prints a general warning if it has no names. A later refusal still
+stops the login attempt.
+
 ## Run with Compose
 
 For a first run, create the private configuration and data directories, and the

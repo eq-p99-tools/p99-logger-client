@@ -22,8 +22,8 @@ serde_json = "1"
 same-file = "1"
 signal-hook = "0.3"
 zeroize = { version = "1", features = ["serde"] }
-eq-network = { git = "https://github.com/eq-p99-tools/eq-network", rev = "1a5d9d3cc124720b7c7e27237fdce3a935f83852" }
-eq-network-game = { git = "https://github.com/eq-p99-tools/eq-network", rev = "1a5d9d3cc124720b7c7e27237fdce3a935f83852" }
+eq-network = { git = "https://github.com/eq-p99-tools/eq-network", rev = "3bf8e70fcbd528d27c4692840f047e43e7283246" }
+eq-network-game = { git = "https://github.com/eq-p99-tools/eq-network", rev = "3bf8e70fcbd528d27c4692840f047e43e7283246" }
 
 [lints.rust]
 unsafe_code = "forbid"
